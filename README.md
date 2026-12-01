@@ -335,7 +335,7 @@ The test suite covers implicit CSG, explicit Boolean regions, the two CANDU exam
 ## Current limitations
 
 - A universe cannot currently mix explicit `add_cell()` definitions with implicit child/lattice placements in the same `VolumeDef`.
-- Rectangular and hexagonal lattices are available. Hexagonal lattices are exported natively to OpenMC; TRIPOLI-5/AGORA hierarchy export expands hex elements into repeated analytic composites.
+- Rectangular and hexagonal lattices are available. Hexagonal lattices are exported natively to OpenMC; TRIPOLI-5/AGORA hierarchy export uses native `HexLattice` for homogeneous hex arrays; sparse replacements remain analytically expanded.
 - The root of a rectangular lattice tile must be a `Box` matching the lattice pitch. The root of a hexagonal lattice tile must be a `HexagonalPrism` with circumradius `pitch / sqrt(3)` and height matching `axial_pitch`.
 - `.mgz` archives preserve analytical geometry only; mesh-based volumes are not supported.
 - Mesh boolean results are approximate, preview-oriented tessellations.

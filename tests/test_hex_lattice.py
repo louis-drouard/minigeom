@@ -191,6 +191,14 @@ class FakeAgoraShape:
     def __init__(self, region): self.region = region
 class FakeAgoraVolume:
     def __init__(self, shape, material, label=""): self.shape, self.material, self.label = shape, material, label
+class FakeAgoraHexLattice:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        self.replacements = {}
+    def __setitem__(self, index, universe):
+        self.replacements[tuple(index)] = universe
+
+
 class FakeAgoraComposite:
     def __init__(self, shape, filler, affinetransformation=None, label=""):
         self.shape, self.filler, self.affinetransformation, self.label = shape, filler, affinetransformation, label
@@ -213,11 +221,11 @@ class FakeAgoraGeometry:
     def __init__(self, **kwargs): self.kwargs=kwargs
 
 
-def test_tripoli_hierarchy_expands_hex_elements(monkeypatch):
+def test_tripoli_hierarchy_uses_native_hex_lattice_for_homogeneous_array(monkeypatch):
     agora = SimpleNamespace(Plane=FakeSurface, Sphere=FakeSurface, Quadric=FakeSurface,
                          Shape=FakeAgoraShape, Volume=FakeAgoraVolume,
                          CompositeVolume=FakeAgoraComposite, Universe=FakeAgoraUniverse,
-                         RectLattice=FakeRectLattice, Geometry=FakeAgoraGeometry,
+                         RectLattice=FakeRectLattice, HexLattice=FakeAgoraHexLattice, Geometry=FakeAgoraGeometry,
                          BoundaryConditions=FakeBoundary, LeakageBoundaryCondition=FakeBoundary,
                          ReflectionBoundaryCondition=FakeBoundary)
     monkeypatch.setattr(tripoli_module, "agora", agora)
@@ -232,8 +240,49 @@ def test_tripoli_hierarchy_expands_hex_elements(monkeypatch):
     assert isinstance(geometry, FakeAgoraGeometry)
     root_universe = exporter.root_universe
     composites = [v for v in root_universe.volumes if isinstance(v, FakeAgoraComposite)]
-    assert len(composites) == 7
-    assert all(v.label.startswith("fuel_hex_") for v in composites)
+    assert len(composites) == 1
+    assert composites[0].label == "fuel_hex"
+    assert isinstance(composites[0].filler, FakeAgoraHexLattice)
+    assert composites[0].filler.kwargs["nb_rings"] == 2
+
+
+
+
+def test_tripoli_hex_lattice_sparse_replacements_stay_native(monkeypatch):
+    agora = SimpleNamespace(Plane=FakeSurface, Sphere=FakeSurface, Quadric=FakeSurface,
+                         Shape=FakeAgoraShape, Volume=FakeAgoraVolume,
+                         CompositeVolume=FakeAgoraComposite, Universe=FakeAgoraUniverse,
+                         RectLattice=FakeRectLattice, HexLattice=FakeAgoraHexLattice, Geometry=FakeAgoraGeometry,
+                         BoundaryConditions=FakeBoundary, LeakageBoundaryCondition=FakeBoundary,
+                         ReflectionBoundaryCondition=FakeBoundary)
+    monkeypatch.setattr(tripoli_module, "agora", agora)
+    monkeypatch.setattr(tripoli_module, "Point", FakePoint)
+    monkeypatch.setattr(tripoli_module, "Vector", FakeVector)
+    monkeypatch.setattr(tripoli_module, "Translation", FakeTranslation)
+    monkeypatch.setattr(tripoli_module, "Rotation", FakeRotation)
+    monkeypatch.setattr(tripoli_module, "AffineTransformation", FakeAffine)
+
+    scene, _, lattice_spec = _hex_scene(rings=2, layers=2)
+    replacement = scene.define(
+        "guide_tile",
+        HexagonalPrism(lattice_spec.pitch / math.sqrt(3.0), lattice_spec.axial_pitch),
+        material="STEEL",
+    )
+    lattice_spec[1, -1, 1] = replacement
+
+    exporter = Tripoli5Exporter(scene, mode="hierarchy")
+    exporter.build()
+
+    native = exporter.lattices["fuel_hex"]
+    assert isinstance(native, FakeAgoraHexLattice)
+    assert set(native.replacements) == {(1, -1, 1)}
+    assert native.replacements[(1, -1, 1)].label == "u_guide_tile"
+    composites = [
+        volume for volume in exporter.root_universe.volumes
+        if isinstance(volume, FakeAgoraComposite)
+    ]
+    assert len(composites) == 1
+    assert composites[0].filler is native
 
 
 def test_hex_prism_point_membership_is_exact():

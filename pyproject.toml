@@ -1,6 +1,6 @@
 [project]
 name = "minigeom"
-version = "0.10.3"
+version = "0.10.5"
 description = "Analytical hierarchical CSG geometry builder with OpenMC and TRIPOLI-5 exporters"
 readme = "README.md"
 authors = [

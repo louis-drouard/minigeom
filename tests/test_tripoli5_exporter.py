@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 import minigeom.tripoli5_exporter as tripoli_module
-from minigeom import Box, Cylinder, Scene, Sphere, Tripoli5Exporter
+from minigeom import Box, Cylinder, HexagonalPrism, Scene, Sphere, Tripoli5Exporter
 
 
 class FakeRegion:
@@ -69,6 +69,10 @@ class FakeRectLattice:
         return self.elements.get(tuple(index), self.kwargs.get("universe"))
 
 
+class FakeHexLattice:
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+
 class FakeBoundaryConditions:
     def __init__(self):
         self.entries = []
@@ -127,6 +131,7 @@ def make_fake_tripoli():
         CompositeVolume=FakeCompositeVolume,
         Universe=FakeUniverse,
         RectLattice=FakeRectLattice,
+        HexLattice=FakeHexLattice,
         BoundaryConditions=FakeBoundaryConditions,
         LeakageBoundaryCondition=FakeBoundaryCondition,
         ReflectionBoundaryCondition=FakeBoundaryCondition,
@@ -254,3 +259,21 @@ def test_tripoli_annular_cylinder_exports_outer_and_inner_quadrics(monkeypatch):
     exporter.build()
     quadric_specs = [spec for spec in exporter.compiler.registry.surfaces if spec.kind == "quadric"]
     assert len(quadric_specs) == 2
+
+
+def test_tripoli_hierarchy_exports_homogeneous_hex_lattice_native(monkeypatch):
+    patch_tripoli(monkeypatch)
+    scene = Scene("tripoli_hex_native")
+    world = scene.define("world", Box(20, 20, 20), material="WATER")
+    tile = scene.define("hex_tile", HexagonalPrism(1.0 / (3.0 ** 0.5), 2.0), material="MODERATOR")
+    world.place_hex_lattice(tile, rings=2, pitch=1.0, axial_pitch=2.0,
+                           axial_layers=3, center=(0.5, -0.25, 1.0), name="hex_core")
+    exporter = Tripoli5Exporter(scene, mode="hierarchy")
+    exporter.build()
+    native = exporter.lattices["hex_core"]
+    assert native.kwargs["hex_pitch"] == 1.0
+    assert native.kwargs["axial_pitch"] == 2.0
+    assert native.kwargs["nb_rings"] == 2
+    assert native.kwargs["n_axial"] == 3
+    assert native.kwargs["point"].values == (0.5, -0.25, 1.0)
+    assert native.kwargs["outer_universe"] is None

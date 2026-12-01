@@ -1,3 +1,10 @@
+## 0.10.5
+- TRIPOLI-5/AGORA hierarchy export now keeps hexagonal arrays native for both homogeneous and sparse-replacement cases.
+- Sparse replacements are forwarded to `agora.HexLattice` through indexed assignment `lattice[q, r, k] = universe`, using MiniGeom's `(q, r, k)` convention.
+
+## 0.10.4
+- TRIPOLI-5/AGORA hierarchy export uses native `agora.HexLattice` for homogeneous hexagonal arrays.
+
 ## 0.10.3
 
 

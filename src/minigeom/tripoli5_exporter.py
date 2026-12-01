@@ -19,7 +19,7 @@ from .csg import (
     CSGCompiler, Complement, Halfspace, Intersection, Region, UnionRegion,
     region_intersection, region_subtract, region_union,
 )
-from .geometry import HexLatticePlacement, LatticePlacement, Placement, VolumeDef, _rotation_xyz
+from .geometry import HexagonalPrism, HexLatticePlacement, LatticePlacement, Placement, VolumeDef, _rotation_xyz
 
 try:
     import tripoli5.agora as agora
@@ -35,7 +35,7 @@ class Tripoli5Exporter:
     """Export a MiniGeom scene to TRIPOLI-5's AGORA geometry model.
 
     ``mode='auto'`` preserves nested universes and native rectangular lattices;
-    hexagonal lattices are expanded as analytical repeated composites. It falls back
+    hexagonal lattices are exported as native AGORA HexLattice objects, including indexed replacements. It falls back
     to flattened CSG for logical shape-less groups and protruding placements.
     ``mode='flat'`` always uses a single AGORA universe. ``mode='hierarchy'``
     requires the native hierarchy representation to be supported.
@@ -295,25 +295,46 @@ class Tripoli5Exporter:
                 ag_volumes.append(composite)
                 occupied.append(raw_region)
             else:
-                # AGORA's public Python geometry API currently exposes the
-                # rectangular lattice primitive here. Expand MiniGeom hex arrays
-                # into exact analytically clipped repeated composites instead.
                 hex_spec: HexLatticePlacement = item
-                for q, r, k in hex_spec.coordinates():
-                    child = hex_spec.get_element(q, r, k)
-                    child_universe = self._build_universe(child, hex_spec.material_override)
-                    center = hex_spec.center_of(q, r, k)
-                    footprint, _ = self.compiler.primitive_region(
-                        child.shape, self._matrix_for_position(center),
-                        f"{volume.name}_{hex_spec.name}_{q}_{r}_{k}_footprint")
-                    raw_region = region_intersection(domain, footprint)
-                    effective_region = region_subtract(raw_region, region_union(occupied))
-                    composite = agora.CompositeVolume(
-                        shape=self._shape(effective_region), filler=child_universe,
-                        affinetransformation=self._affine_transformation(center, (0.,0.,0.)),
-                        label=self._safe_name(f"{hex_spec.name}_{q}_{r}_{k}"))
-                    ag_volumes.append(composite)
-                    occupied.append(raw_region)
+                # Keep the hexagonal lattice native for both homogeneous and
+                # sparse arrays. AGORA's HexLattice supports indexed assignment
+                # (lattice[i, j, k] = universe), matching MiniGeom's (q, r, k)
+                # convention as requested by the exporter contract.
+                child_universe = self._build_universe(
+                    hex_spec.child, hex_spec.material_override
+                )
+                lattice = agora.HexLattice(
+                    point=Point(*hex_spec.center),
+                    hex_pitch=hex_spec.pitch,
+                    axial_pitch=hex_spec.axial_pitch,
+                    nb_rings=hex_spec.rings,
+                    n_axial=hex_spec.axial_layers,
+                    universe=child_universe,
+                    outer_universe=None,
+                    label=self._safe_name(hex_spec.name),
+                )
+                for q, r, k in sorted(hex_spec.replacements):
+                    replacement = hex_spec.replacements[(q, r, k)]
+                    lattice[q, r, k] = self._build_universe(
+                        replacement, hex_spec.material_override
+                    )
+                self.lattices[hex_spec.name] = lattice
+                envelope = HexagonalPrism(
+                    hex_spec.outer_circumradius,
+                    hex_spec.axial_layers * hex_spec.axial_pitch,
+                )
+                envelope_region, _ = self.compiler.primitive_region(
+                    envelope, self._matrix_for_position(hex_spec.center),
+                    f"{volume.name}_{hex_spec.name}_envelope",
+                )
+                raw_region = region_intersection(domain, envelope_region)
+                effective_region = region_subtract(raw_region, region_union(occupied))
+                composite = agora.CompositeVolume(
+                    shape=self._shape(effective_region), filler=lattice,
+                    label=self._safe_name(hex_spec.name),
+                )
+                ag_volumes.append(composite)
+                occupied.append(raw_region)
 
         own_region = region_subtract(domain, region_union(occupied))
         own_tag = root_material_override if root_material_override is not None else volume.material

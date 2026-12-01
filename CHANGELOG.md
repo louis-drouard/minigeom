@@ -1,3 +1,12 @@
+## 0.10.3
+
+
+- Added `HexagonalPrism` analytic primitive.
+- Added finite hexagonal lattices using axial `(q, r, k)` indices, rings, axial layers, sparse replacements and scene expansion.
+- OpenMC hierarchy export now uses native `HexLattice`; TRIPOLI-5/AGORA hierarchy export expands hex elements into analytical composites.
+- Hex lattice and prism serialization added to `.mgz` archives.
+
+
 # Changelog
 
 ## 0.10.1

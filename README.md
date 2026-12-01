@@ -293,7 +293,7 @@ scene.show(resolved=False)
 
 ## Volume archives (`.mgz`)
 
-MiniGeom can archive a complete analytical `VolumeDef` graph in a standalone, versioned `.mgz` file (ZIP containing JSON). Archives preserve primitive parameters, volume/material tags, placements and priorities, explicit Boolean region cells, rectangular lattices, sparse lattice replacements, and shared definition references. Mesh-backed volumes are not supported. The format does not use `pickle` or execute archived code.
+MiniGeom can archive a complete analytical `VolumeDef` graph in a standalone, versioned `.mgz` file (ZIP containing JSON). Archives preserve primitive parameters, volume/material tags, placements and priorities, explicit Boolean region cells, rectangular and hexagonal lattices, sparse lattice replacements, and shared definition references. Mesh-backed volumes are not supported. The format does not use `pickle` or execute archived code.
 
 Save a component from a scene:
 
@@ -335,8 +335,8 @@ The test suite covers implicit CSG, explicit Boolean regions, the two CANDU exam
 ## Current limitations
 
 - A universe cannot currently mix explicit `add_cell()` definitions with implicit child/lattice placements in the same `VolumeDef`.
-- Only rectangular lattices are exposed by the MiniGeom API; hexagonal lattices are not implemented.
-- The root of a rectangular lattice tile must be a `Box` matching the lattice pitch.
+- Rectangular and hexagonal lattices are available. Hexagonal lattices are exported natively to OpenMC; TRIPOLI-5/AGORA hierarchy export expands hex elements into repeated analytic composites.
+- The root of a rectangular lattice tile must be a `Box` matching the lattice pitch. The root of a hexagonal lattice tile must be a `HexagonalPrism` with circumradius `pitch / sqrt(3)` and height matching `axial_pitch`.
 - `.mgz` archives preserve analytical geometry only; mesh-based volumes are not supported.
 - Mesh boolean results are approximate, preview-oriented tessellations.
 - The overlap checker is sampling-based, not a formal mathematical proof.
@@ -367,3 +367,32 @@ assert lattice[5, 2, 0] is fuel_tile
 The replacements are represented as native per-element universe fills in OpenMC
 `RectLattice.universes` and AGORA `RectLattice`, not as priority-overlaid volumes.
 See [`examples/lattice_with_replacements.py`](examples/lattice_with_replacements.py).
+
+
+## Hexagonal lattices (0.10.3)
+
+MiniGeom supports hexagonal assemblies using axial coordinates `(q, r, k)`. `rings`
+includes the central ring; the total number of XY elements is `1 + 3*(rings-1)*rings`.
+The element root must be a `HexagonalPrism` matching the radial pitch. OpenMC uses
+a native `HexLattice`; TRIPOLI-5/AGORA hierarchy export expands the hex elements as
+analytic repeated composites because a native AGORA hex-lattice API is not exposed
+through the adapter currently used by MiniGeom.
+
+```python
+from math import sqrt
+from minigeom import Scene, HexagonalPrism
+
+pitch, height = 1.26, 40.0
+assembly_radius = (3 - 0.5) * pitch / (sqrt(3.0)/2.0)
+scene = Scene("hex_assembly")
+assembly = scene.define("assembly", HexagonalPrism(assembly_radius, height), material="water")
+pin_tile = scene.define("pin_tile", HexagonalPrism(pitch/sqrt(3), height), material="water")
+guide_tile = scene.define("guide_tile", HexagonalPrism(pitch/sqrt(3), height), material="water")
+lattice = assembly.place_hex_lattice(
+    pin_tile, rings=3, pitch=pitch, axial_pitch=height,
+    name="pin_array")
+# Sparse replacement in axial indices (q, r, k)
+lattice[1, 0, 0] = guide_tile
+```
+
+The axial basis has nearest-neighbour directions every 60 degrees and valid coordinates satisfy `max(abs(q), abs(r), abs(q+r)) <= rings-1`. The element centers are `x = cx + sqrt(3)/2*pitch*(q+r)` and `y = cy + pitch/2*(q-r)`. `k` indexes axial layers from bottom to top.

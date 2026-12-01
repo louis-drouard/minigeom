@@ -102,8 +102,10 @@ class Scene:
                     add(placement.child)
                 for lattice in current.lattices:
                     add(lattice.child)
-                    # Sparse substitutions are real reusable universes too, so
-                    # register their definitions for exporters and scene lookup.
+                    for replacement in lattice.replacements.values():
+                        add(replacement)
+                for lattice in current.hex_lattices:
+                    add(lattice.child)
                     for replacement in lattice.replacements.values():
                         add(replacement)
 
@@ -147,7 +149,7 @@ class Scene:
                     if child is not definition:
                         descendants.append(child)
                     walk(child)
-                for lattice in current.lattices:
+                for lattice in current.lattices + current.hex_lattices:
                     if lattice.child is not definition:
                         descendants.append(lattice.child)
                     walk(lattice.child)
@@ -196,25 +198,33 @@ class Scene:
             # Placements and lattice groups share the same insertion-order counter.
             events = [(item._order, "placement", item) for item in parent.children]
             events += [(item._order, "lattice", item) for item in parent.lattices]
+            events += [(item._order, "hex_lattice", item) for item in parent.hex_lattices]
             for _, kind, item in sorted(events, key=lambda event: event[0]):
                 if kind == "placement":
                     placements = [(item, None, None)]
                 else:
-                    nx, ny, nz = item.shape
                     placements = []
-                    for k in range(nz):
-                        for j in range(ny):
-                            for i in range(nx):
-                                element_name = f"{item.name}[{i},{j},{k}]"
-                                element_child = item.get_element(i, j, k)
-                                synthetic = Placement(
-                                    child=element_child, copy_no=(k*ny+j)*nx+i+1,
-                                    name=element_name, position=item.center(i,j,k),
-                                    rotation=(0.,0.,0.), priority=item.priority,
-                                    material_override=item.material_override,
-                                    _order=item._order,
-                                )
-                                placements.append((synthetic, item.name, (i,j,k)))
+                    if kind == "lattice":
+                        nx, ny, nz = item.shape
+                        for k in range(nz):
+                            for j in range(ny):
+                                for i in range(nx):
+                                    element_name = f"{item.name}[{i},{j},{k}]"
+                                    synthetic = Placement(
+                                        child=item.get_element(i,j,k), copy_no=(k*ny+j)*nx+i+1,
+                                        name=element_name, position=item.center(i,j,k),
+                                        rotation=(0.,0.,0.), priority=item.priority,
+                                        material_override=item.material_override, _order=item._order)
+                                    placements.append((synthetic, item.name, (i,j,k)))
+                    else:
+                        for ordinal, (q, r, k) in enumerate(item.coordinates(), start=1):
+                            element_name = f"{item.name}[{q},{r},{k}]"
+                            synthetic = Placement(
+                                child=item.get_element(q,r,k), copy_no=ordinal, name=element_name,
+                                position=item.center_of(q,r,k), rotation=(0.,0.,0.),
+                                priority=item.priority, material_override=item.material_override,
+                                _order=item._order)
+                            placements.append((synthetic, item.name, (q,r,k)))
 
                 for placement, lattice_name, lattice_index in placements:
                     child_path = parent_path + (placement.name,)

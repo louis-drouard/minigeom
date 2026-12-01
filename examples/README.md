@@ -97,3 +97,5 @@ OpenMC/TRIPOLI-5 and their respective exporters for engine-native export.
 ## Modular volume archives
 
 See `save_volume` / `load_volume` and the `Scene.save_volume()` / `Scene.load_volume()` methods for archiving analytical component definitions as `.mgz` files and reusing them in a final assembly script.
+
+- `build_hex_lattice.py`: three-ring hexagonal pin lattice with sparse guide-tile replacements, analytically compiled without OpenMC/TRIPOLI-5.

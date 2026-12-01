@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 import json
+import math
 import re
 import xml.etree.ElementTree as ET
 
@@ -13,7 +14,7 @@ from .csg import (
     CSGCompiler, CSGModel, Complement, Halfspace, Intersection, UnionRegion,
     Region, SurfaceRegistry, region_intersection, region_subtract, region_union,
 )
-from .geometry import LatticePlacement, Placement, VolumeDef
+from .geometry import HexagonalPrism, HexLatticePlacement, LatticePlacement, Placement, VolumeDef
 
 try:
     import openmc
@@ -24,7 +25,7 @@ except ImportError:
 class OpenMCExporter:
     """Export a MiniGeom scene to OpenMC XML.
 
-    ``mode='auto'`` uses shared universes and native RectLattice whenever the
+    ``mode='auto'`` uses shared universes and native RectLattice and HexLattice whenever the
     hierarchy is compatible (shaped definitions and no protruding placements).
     It falls back to a flattened world-coordinate CSG model for shape-less
     logical groups or protruding placements. ``mode='flat'`` always flattens;
@@ -113,8 +114,8 @@ class OpenMCExporter:
                         "the flat CSG backend is required")
             if inst.volume_def.shape is None:
                 return f"logical node '{inst.label}' must be flattened"
-        if not self.use_lattices and any(v.lattices for v in self.scene.defs.values()):
-            return "use_lattices=False while the scene contains a RectLattice"
+        if not self.use_lattices and any(v.lattices or v.hex_lattices for v in self.scene.defs.values()):
+            return "use_lattices=False while the scene contains a lattice"
         return None
 
     def compile_csg(self) -> CSGModel:
@@ -351,6 +352,7 @@ class OpenMCExporter:
         items = [(item._order, "placement", item) for item in volume.children]
         if self.use_lattices:
             items += [(item._order, "lattice", item) for item in volume.lattices]
+            items += [(item._order, "hex_lattice", item) for item in volume.hex_lattices]
         return sorted(items, key=lambda x: (x[2].priority, x[0]), reverse=True)
 
     def _build_universe_hierarchy(self, volume: VolumeDef, root_material_override=None):
@@ -399,7 +401,7 @@ class OpenMCExporter:
                 cells.append(child_cell)
                 self.cells.append(child_cell)
                 footprints.append(raw_occupied)
-            else:
+            elif kind == "lattice":
                 lattice_spec: LatticePlacement = item
                 nx, ny, nz = lattice_spec.shape
                 lo = np.asarray(lattice_spec.lower_left, dtype=float)
@@ -442,6 +444,57 @@ class OpenMCExporter:
                     fill=lattice, region=self._region_to_openmc(region))
                 cells.append(lattice_cell)
                 self.cells.append(lattice_cell)
+                footprints.append(raw_occupied)
+            elif kind == "hex_lattice":
+                hex_spec: HexLatticePlacement = item
+                envelope_shape = HexagonalPrism(hex_spec.outer_circumradius,
+                                               hex_spec.axial_layers*hex_spec.axial_pitch)
+                envelope_matrix = np.eye(4)
+                envelope_matrix[:3, 3] = np.asarray(hex_spec.center)
+                footprint, _ = self.compiler.primitive_region(
+                    envelope_shape, envelope_matrix, f"{volume.name}_{hex_spec.name}_envelope")
+                raw_occupied = region_intersection(domain, footprint)
+                region = region_subtract(raw_occupied, region_union(footprints))
+                hexlat = openmc.HexLattice(name=self._safe_name(hex_spec.name))
+                hexlat.center = hex_spec.center if (hex_spec.axial_layers > 1 or abs(hex_spec.center[2]) >= 1e-12) else hex_spec.center[:2]
+                hexlat.pitch = ((hex_spec.pitch, hex_spec.axial_pitch)
+                                if (hex_spec.axial_layers > 1 or abs(hex_spec.center[2]) >= 1e-12) else (hex_spec.pitch,))
+                hexlat.orientation = "y"
+                def ring_coords(ring):
+                    if ring == 0:
+                        return [(0, 0)]
+                    coords = [(q, r) for q in range(-ring, ring+1)
+                              for r in range(-ring, ring+1)
+                              if max(abs(q), abs(r), abs(q+r)) == ring]
+                    def clockwise_key(qr):
+                        q, r = qr
+                        x = (math.sqrt(3.0)/2.0*hex_spec.pitch)*(q+r)
+                        y = (hex_spec.pitch/2.0)*(q-r)
+                        angle = math.degrees(math.atan2(y, x))
+                        return (90.0-angle) % 360.0
+                    return sorted(coords, key=clockwise_key)
+                def ring_universes(k):
+                    return [[self._build_universe_hierarchy(
+                                hex_spec.get_element(q,r,k), hex_spec.material_override)
+                            for q,r in ring_coords(ring)]
+                            for ring in range(hex_spec.rings-1, -1, -1)]
+                if hex_spec.axial_layers == 1 and abs(hex_spec.center[2]) < 1e-12:
+                    hexlat.universes = ring_universes(0)
+                else:
+                    hexlat.universes = [ring_universes(k)
+                                     for k in range(hex_spec.axial_layers)]
+                outer = openmc.Universe(name=f"{hexlat.name}_outer")
+                outer_cell = openmc.Cell(name=f"{hexlat.name}_outer_void")
+                outer.add_cell(outer_cell)
+                hexlat.outer = outer
+                self.universes[outer.name] = outer
+                self.cells.append(outer_cell)
+                self.lattices[hexlat.name] = hexlat
+                hexlat_cell = openmc.Cell(
+                    name=f"{self._safe_name(volume.name)}__{self._safe_name(hex_spec.name)}",
+                    fill=hexlat, region=self._region_to_openmc(region))
+                cells.append(hexlat_cell)
+                self.cells.append(hexlat_cell)
                 footprints.append(raw_occupied)
 
         own_material = root_material_override if root_material_override is not None else volume.material

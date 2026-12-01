@@ -211,6 +211,57 @@ class Box(Primitive):
         return -h, h
 
 
+
+@dataclass
+class HexagonalPrism(Primitive):
+    """Finite regular hexagonal prism, pointy-top orientation, centered on Z.
+
+    ``circumradius`` is the center-to-vertex distance. The default orientation
+    has vertices at 30, 90, 150, ... degrees and flat sides normal to the six
+    nearest-neighbour directions of a triangular lattice.
+    """
+    circumradius: float
+    height: float
+    is_bounded = True
+
+    def __post_init__(self):
+        if not math.isfinite(self.circumradius) or self.circumradius <= 0:
+            raise ValueError("HexagonalPrism.circumradius must be finite and strictly positive")
+        if not math.isfinite(self.height) or self.height <= 0:
+            raise ValueError("HexagonalPrism.height must be finite and strictly positive")
+
+    def _vertices_xy(self):
+        angles = np.deg2rad(np.arange(0.0, 360.0, 60.0))
+        return np.column_stack((self.circumradius*np.cos(angles),
+                              self.circumradius*np.sin(angles)))
+
+    def mesh(self) -> trimesh.Trimesh:
+        trimesh = _require_trimesh()
+        xy = self._vertices_xy()
+        n = len(xy)
+        z0, z1 = -self.height/2, self.height/2
+        vertices = np.vstack((np.column_stack((xy, np.full(n, z0))),
+                             np.column_stack((xy, np.full(n, z1)))))
+        faces = []
+        # bottom cap (reverse winding), top cap, and side quads
+        for i in range(1, n-1):
+            faces.append((0, i+1, i))
+            faces.append((n, n+i, n+i+1))
+        for i in range(n):
+            j = (i+1) % n
+            faces.extend(((i, j, n+j), (i, n+j, n+i)))
+        return trimesh.Trimesh(vertices=vertices, faces=np.asarray(faces), process=True)
+
+    def analytic(self) -> dict:
+        return {"type": "hexagonal_prism", "circumradius": float(self.circumradius),
+                "height": float(self.height)}
+
+    def local_bounds(self):
+        xy = self._vertices_xy()
+        return (np.array([xy[:,0].min(), xy[:,1].min(), -self.height/2], dtype=float),
+                np.array([xy[:,0].max(), xy[:,1].max(), self.height/2], dtype=float))
+
+
 @dataclass
 class Cone(Primitive):
     """Finite conical frustum along local Z, radii specified at bottom/top."""
@@ -602,6 +653,126 @@ class LatticePlacement:
 
 
 @dataclass
+class HexLatticePlacement:
+    """Finite triangular/hexagonal array indexed by axial coordinates (q,r,k).
+
+    ``rings`` includes the central ring. Axial indices k range from 0 to
+    ``axial_layers-1``. XY centers use a pointy-top axial basis.
+    """
+    child: "VolumeDef"
+    rings: int
+    pitch: float
+    axial_pitch: float
+    axial_layers: int = 1
+    center: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    priority: int = 0
+    name: str = "hex_lattice"
+    material_override: str | None = None
+    _order: int = field(default=0, repr=False)
+    replacements: dict[tuple[int, int, int], "VolumeDef"] = field(default_factory=dict, repr=False)
+    owner: "VolumeDef | None" = field(default=None, repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.child, VolumeDef):
+            raise TypeError("HexLatticePlacement.child must be a VolumeDef")
+        if isinstance(self.rings, bool) or not isinstance(self.rings, (int, np.integer)) or self.rings < 1:
+            raise ValueError("Hex lattice rings must be an integer >= 1")
+        if isinstance(self.axial_layers, bool) or not isinstance(self.axial_layers, (int, np.integer)) or self.axial_layers < 1:
+            raise ValueError("Hex lattice axial_layers must be an integer >= 1")
+        if not math.isfinite(self.pitch) or self.pitch <= 0:
+            raise ValueError("Hex lattice pitch must be finite and positive")
+        if not math.isfinite(self.axial_pitch) or self.axial_pitch <= 0:
+            raise ValueError("Hex lattice axial_pitch must be finite and positive")
+        self.center = _as_vec3(self.center, "center")
+        if not isinstance(self.priority, int):
+            raise TypeError("priority must be an integer")
+        if self.material_override is not None:
+            if not isinstance(self.material_override, str) or not self.material_override.strip():
+                raise ValueError("material_override must be a non-empty string or None")
+            self.material_override = self.material_override.strip()
+        if not self.name or "/" in self.name:
+            raise ValueError("Hex lattice name must be non-empty and must not contain '/'")
+        if not isinstance(self.child.shape, HexagonalPrism):
+            raise ValueError("Hex lattice element root must be a HexagonalPrism")
+        expected_radius = self.pitch / math.sqrt(3.0)
+        if not math.isclose(self.child.shape.circumradius, expected_radius, rel_tol=1e-10, abs_tol=1e-12):
+            raise ValueError("Hex lattice element HexagonalPrism circumradius must equal pitch/sqrt(3)")
+        if not math.isclose(self.child.shape.height, self.axial_pitch, rel_tol=1e-10, abs_tol=1e-12):
+            raise ValueError("Hex lattice element height must exactly match axial_pitch")
+
+    @property
+    def outer_circumradius(self):
+        return (self.rings - 0.5) * self.pitch / math.cos(math.pi/6.0)
+
+    @property
+    def axial_bounds(self):
+        return (self.center[2] - self.axial_layers*self.axial_pitch/2,
+                self.center[2] + self.axial_layers*self.axial_pitch/2)
+
+    def coordinates(self):
+        n = self.rings - 1
+        for q in range(-n, n+1):
+            for r in range(-n, n+1):
+                if max(abs(q), abs(r), abs(q+r)) <= n:
+                    for k in range(self.axial_layers):
+                        yield q, r, k
+
+    def center_of(self, q: int, r: int, k: int):
+        x = self.center[0] + (math.sqrt(3.0)/2.0*self.pitch)*(q + r)
+        y = self.center[1] + (self.pitch/2.0)*(q - r)
+        z = self.center[2] + (k - (self.axial_layers-1)/2.0)*self.axial_pitch
+        return (x, y, z)
+
+    def _validate_index(self, index):
+        try:
+            raw = tuple(index)
+        except TypeError as exc:
+            raise TypeError("Hex lattice index must be a 3-tuple (q, r, k)") from exc
+        if len(raw) != 3:
+            raise IndexError("Hex lattice index must contain exactly (q, r, k)")
+        q, r, k = raw
+        for axis, value in zip("qrk", raw):
+            if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)):
+                raise TypeError(f"Hex lattice index {axis} must be an integer")
+        q, r, k = int(q), int(r), int(k)
+        n = self.rings - 1
+        if max(abs(q), abs(r), abs(q+r)) > n:
+            raise IndexError(f"Hex index (q={q}, r={r}) is outside rings={self.rings}")
+        if k < 0 or k >= self.axial_layers:
+            raise IndexError(f"Hex lattice k={k} outside [0, {self.axial_layers-1}]")
+        return q, r, k
+
+    def set_element(self, q, r, k, volume: "VolumeDef"):
+        index = self._validate_index((q, r, k))
+        if not isinstance(volume, VolumeDef):
+            raise TypeError("Hex lattice element replacement must be a VolumeDef")
+        if not isinstance(volume.shape, HexagonalPrism):
+            raise ValueError("Hex lattice replacement root must be a HexagonalPrism")
+        if not math.isclose(volume.shape.circumradius, self.pitch/math.sqrt(3), rel_tol=1e-10, abs_tol=1e-12) or not math.isclose(volume.shape.height, self.axial_pitch, rel_tol=1e-10, abs_tol=1e-12):
+            raise ValueError("Hex lattice replacement prism must match lattice pitch and axial_pitch")
+        if self.owner is not None and (volume is self.owner or volume._contains_in_descendants(self.owner)):
+            raise ValueError("Hex lattice replacement would introduce a definition cycle")
+        self.replacements[index] = volume
+        return volume
+
+    def clear_element(self, q, r, k):
+        self.replacements.pop(self._validate_index((q, r, k)), None)
+
+    def get_element(self, q, r, k):
+        index = self._validate_index((q, r, k))
+        return self.replacements.get(index, self.child)
+
+    def __getitem__(self, index):
+        return self.get_element(*self._validate_index(index))
+
+    def __setitem__(self, index, volume):
+        self.set_element(*self._validate_index(index), volume)
+
+    def clone(self):
+        return deepcopy(self)
+
+
+@dataclass
 class RegionCellDef:
     """A named analytical cell declared explicitly inside a VolumeDef universe.
 
@@ -651,6 +822,7 @@ class VolumeDef:
         self.self_priority = int(self_priority)
         self.children: list[Placement] = []
         self.lattices: list[LatticePlacement] = []
+        self.hex_lattices: list[HexLatticePlacement] = []
         # Explicit region cells are an alternative to implicit parent/child
         # carving in this universe. Mixing both styles in one VolumeDef is
         # rejected by the compiler until a single arbitration policy exists.
@@ -674,7 +846,7 @@ class VolumeDef:
         for item in self.children:
             if item.child is target or item.child._contains_in_descendants(target, visited):
                 return True
-        for lattice in self.lattices:
+        for lattice in self.lattices + self.hex_lattices:
             if lattice.child is target or lattice.child._contains_in_descendants(target, visited):
                 return True
             for replacement in lattice.replacements.values():
@@ -682,9 +854,11 @@ class VolumeDef:
                     return True
         return False
 
+
     def _validate_child_name(self, name: str):
         existing = ([p.name for p in self.children]
                     + [p.name for p in self.lattices]
+                    + [p.name for p in self.hex_lattices]
                     + [cell.name for cell in self.region_cells])
         if name in existing:
             raise ValueError(f"A placement or lattice named '{name}' already exists in '{self.name}'")
@@ -701,7 +875,7 @@ class VolumeDef:
         ``place_lattice()`` in the same VolumeDef; use one partitioning style
         per universe for unambiguous cell ownership.
         """
-        if self.children or self.lattices:
+        if self.children or self.lattices or self.hex_lattices:
             raise ValueError(
                 f"Volume '{self.name}' already contains implicit placements; "
                 "explicit region cells cannot be mixed with placements in the same universe"
@@ -777,6 +951,28 @@ class VolumeDef:
         self._validate_child_name(lattice.name)
         self._next_order += 1
         self.lattices.append(lattice)
+        return lattice
+
+
+    def place_hex_lattice(self, child: "VolumeDef", *, rings: int, pitch: float,
+                          axial_pitch: float, axial_layers: int = 1,
+                          center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+                          priority: int = 0, name: str | None = None,
+                          material_override: str | None = None) -> HexLatticePlacement:
+        """Place hexagonal tiles in a triangular XY lattice. Indices are axial (q,r,k)."""
+        if self.region_cells:
+            raise ValueError("Hex lattices cannot be mixed with explicit region cells")
+        if child is self or child._contains_in_descendants(self):
+            raise ValueError(f"Cycle detected: cannot place '{child.name}' inside '{self.name}'")
+        lattice = HexLatticePlacement(
+            child=child, rings=rings, pitch=pitch, axial_pitch=axial_pitch,
+            axial_layers=axial_layers, center=center, priority=priority,
+            name=name or f"{child.name}_hex_lattice_{self._next_order}",
+            material_override=material_override, _order=self._next_order, owner=self,
+        )
+        self._validate_child_name(lattice.name)
+        self._next_order += 1
+        self.hex_lattices.append(lattice)
         return lattice
 
     def ordered_children(self):

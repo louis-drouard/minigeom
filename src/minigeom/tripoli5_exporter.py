@@ -19,7 +19,7 @@ from .csg import (
     CSGCompiler, Complement, Halfspace, Intersection, Region, UnionRegion,
     region_intersection, region_subtract, region_union,
 )
-from .geometry import LatticePlacement, Placement, VolumeDef, _rotation_xyz
+from .geometry import HexLatticePlacement, LatticePlacement, Placement, VolumeDef, _rotation_xyz
 
 try:
     import tripoli5.agora as agora
@@ -34,8 +34,8 @@ except ImportError:
 class Tripoli5Exporter:
     """Export a MiniGeom scene to TRIPOLI-5's AGORA geometry model.
 
-    ``mode='auto'`` preserves nested universes and native rectangular lattices
-    when the scene has shaped nodes and no protruding placements. It falls back
+    ``mode='auto'`` preserves nested universes and native rectangular lattices;
+    hexagonal lattices are expanded as analytical repeated composites. It falls back
     to flattened CSG for logical shape-less groups and protruding placements.
     ``mode='flat'`` always uses a single AGORA universe. ``mode='hierarchy'``
     requires the native hierarchy representation to be supported.
@@ -96,7 +96,7 @@ class Tripoli5Exporter:
                         "the flat CSG backend is required")
             if item.volume_def.shape is None:
                 return f"logical node '{item.label}' has no bounding primitive"
-        if not self.use_lattices and any(v.lattices for v in self.scene.defs.values()):
+        if not self.use_lattices and any(v.lattices or v.hex_lattices for v in self.scene.defs.values()):
             return "use_lattices=False while the scene contains a rectangular lattice"
         return None
 
@@ -165,6 +165,12 @@ class Tripoli5Exporter:
             return "__MINIGEOM_MISSING_MATERIAL__"
         return result
 
+    @staticmethod
+    def _matrix_for_position(position):
+        matrix = np.eye(4)
+        matrix[:3, 3] = np.asarray(position, dtype=float)
+        return matrix
+
     def _affine_transformation(self, position, rotation):
         """Map MiniGeom's ``R @ point + translation`` to AGORA's transform.
 
@@ -223,6 +229,7 @@ class Tripoli5Exporter:
         events = [(item._order, "placement", item) for item in volume.children]
         if self.use_lattices:
             events.extend((item._order, "lattice", item) for item in volume.lattices)
+            events.extend((item._order, "hex_lattice", item) for item in volume.hex_lattices)
         events.sort(key=lambda event: (event[2].priority, event[0]), reverse=True)
 
         ag_volumes = []
@@ -250,7 +257,7 @@ class Tripoli5Exporter:
                 )
                 ag_volumes.append(composite)
                 occupied.append(raw_region)
-            else:
+            elif kind == "lattice":
                 lattice_spec: LatticePlacement = item
                 nx, ny, nz = lattice_spec.shape
                 child_universe = self._build_universe(
@@ -287,6 +294,26 @@ class Tripoli5Exporter:
                 )
                 ag_volumes.append(composite)
                 occupied.append(raw_region)
+            else:
+                # AGORA's public Python geometry API currently exposes the
+                # rectangular lattice primitive here. Expand MiniGeom hex arrays
+                # into exact analytically clipped repeated composites instead.
+                hex_spec: HexLatticePlacement = item
+                for q, r, k in hex_spec.coordinates():
+                    child = hex_spec.get_element(q, r, k)
+                    child_universe = self._build_universe(child, hex_spec.material_override)
+                    center = hex_spec.center_of(q, r, k)
+                    footprint, _ = self.compiler.primitive_region(
+                        child.shape, self._matrix_for_position(center),
+                        f"{volume.name}_{hex_spec.name}_{q}_{r}_{k}_footprint")
+                    raw_region = region_intersection(domain, footprint)
+                    effective_region = region_subtract(raw_region, region_union(occupied))
+                    composite = agora.CompositeVolume(
+                        shape=self._shape(effective_region), filler=child_universe,
+                        affinetransformation=self._affine_transformation(center, (0.,0.,0.)),
+                        label=self._safe_name(f"{hex_spec.name}_{q}_{r}_{k}"))
+                    ag_volumes.append(composite)
+                    occupied.append(raw_region)
 
         own_region = region_subtract(domain, region_union(occupied))
         own_tag = root_material_override if root_material_override is not None else volume.material
@@ -395,6 +422,7 @@ class Tripoli5Exporter:
                 "fallback_reason": self._fallback_reason,
                 "universes": len(self.universes),
                 "lattices": len(self.lattices),
+                "hex_lattices": sum(len(v.hex_lattices) for v in self.scene.defs.values()),
                 "volumes": len(self.volumes),
                 "material_tags": sorted({
                     str(instance.material).strip()

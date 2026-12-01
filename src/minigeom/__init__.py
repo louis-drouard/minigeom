@@ -1,6 +1,6 @@
 """MiniGeom: analytical hierarchical geometry with OpenMC export."""
 from .geometry import (
-    Box, Cone, Cylinder, Ellipsoid, LatticePlacement, Placement, Plane,
+    Box, Cone, Cylinder, Ellipsoid, HexagonalPrism, HexLatticePlacement, LatticePlacement, Placement, Plane,
     Primitive, Quadric, Sphere, Torus, VolumeDef, VolumeInstance,
 )
 from .scene import Scene
@@ -11,8 +11,8 @@ from .openmc_exporter import OpenMCExporter, OpenMCHierarchyExporter
 from .tripoli5_exporter import Tripoli5Exporter
 
 __all__ = [
-    "Box", "Cone", "Cylinder", "Ellipsoid", "Plane", "Quadric", "Sphere", "Torus",
-    "Primitive", "Placement", "LatticePlacement", "VolumeDef", "VolumeInstance",
+    "Box", "Cone", "Cylinder", "Ellipsoid", "HexagonalPrism", "Plane", "Quadric", "Sphere", "Torus",
+    "Primitive", "Placement", "LatticePlacement", "HexLatticePlacement", "VolumeDef", "VolumeInstance",
     "Scene", "CSGCompiler", "CSGModel", "RegionExpression",
     "as_region_expression", "union_all", "intersection_all",
     "OverlapChecker", "OverlapPair",

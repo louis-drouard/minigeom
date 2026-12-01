@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 import zipfile
 
-from .geometry import (Box, Cone, Cylinder, Ellipsoid, Plane, Quadric, Sphere,
+from .geometry import (Box, Cone, Cylinder, Ellipsoid, HexagonalPrism, HexLatticePlacement, Plane, Quadric, Sphere,
                       Torus, VolumeDef, Placement, LatticePlacement, RegionCellDef)
 from .region_expr import RegionExpression, _ShapeLeaf, _BooleanNode
 
@@ -15,7 +15,7 @@ from .region_expr import RegionExpression, _ShapeLeaf, _BooleanNode
 _FORMAT = "MiniGeomArchive"
 _FORMAT_VERSION = 1
 _PRIMITIVES = {cls.__name__: cls for cls in
-               (Box, Cone, Cylinder, Ellipsoid, Plane, Quadric, Sphere, Torus)}
+               (Box, Cone, Cylinder, Ellipsoid, HexagonalPrism, Plane, Quadric, Sphere, Torus)}
 
 
 def _json_value(value):
@@ -108,7 +108,7 @@ def save_volume(volume: VolumeDef, filename: str | Path) -> Path:
         volumes.append(current)
         for placement in current.children:
             visit(placement.child)
-        for lattice in current.lattices:
+        for lattice in current.lattices + current.hex_lattices:
             visit(lattice.child)
             for replacement in lattice.replacements.values():
                 visit(replacement)
@@ -145,6 +145,18 @@ def save_volume(volume: VolumeDef, filename: str | Path) -> Path:
                     for index, replacement in sorted(lattice.replacements.items())
                 ],
             })
+        for lattice in current.hex_lattices:
+            item.setdefault("hex_lattices", []).append({
+                "child": ids[id(lattice.child)], "name": lattice.name,
+                "rings": lattice.rings, "pitch": lattice.pitch,
+                "axial_pitch": lattice.axial_pitch, "axial_layers": lattice.axial_layers,
+                "center": list(lattice.center), "priority": lattice.priority,
+                "material_override": lattice.material_override, "order": lattice._order,
+                "replacements": [
+                    {"index": list(index), "volume": ids[id(replacement)]}
+                    for index, replacement in sorted(lattice.replacements.items())
+                ],
+            })
         for cell in current.region_cells:
             item["region_cells"].append({
                 "name": cell.name, "region": _expr_to_data(cell.region),
@@ -154,7 +166,7 @@ def save_volume(volume: VolumeDef, filename: str | Path) -> Path:
         definitions.append(item)
 
     payload = {"format": _FORMAT, "format_version": _FORMAT_VERSION,
-               "minigeom_version": "0.10.0", "root_volume": root_id,
+               "minigeom_version": "0.10.3", "root_volume": root_id,
                "definitions": definitions}
     path = Path(filename)
     if path.suffix.lower() != ".mgz":
@@ -227,6 +239,21 @@ def load_volume(filename: str | Path, *, name: str | None = None) -> VolumeDef:
                 i, j, k = replacement.get("index", [])
                 lattice.set_element(i, j, k, by_id[rid])
             current.lattices.append(lattice)
+        for h in record.get("hex_lattices", []):
+            if h["child"] not in by_id:
+                raise ValueError("Archive hex lattice refers to an unknown volume ID")
+            lattice = HexLatticePlacement(
+                child=by_id[h["child"]], rings=h["rings"], pitch=h["pitch"],
+                axial_pitch=h["axial_pitch"], axial_layers=h.get("axial_layers", 1),
+                center=tuple(h.get("center", (0.,0.,0.))), priority=h.get("priority", 0),
+                name=h["name"], material_override=h.get("material_override"),
+                _order=h.get("order", 0), owner=current)
+            for replacement in h.get("replacements", []):
+                rid = replacement.get("volume")
+                if rid not in by_id:
+                    raise ValueError("Archive hex lattice replacement refers to an unknown volume ID")
+                lattice.set_element(*replacement.get("index", []), by_id[rid])
+            current.hex_lattices.append(lattice)
         for cell in record.get("region_cells", []):
             current.region_cells.append(RegionCellDef(
                 name=cell["name"], region=_expr_from_data(cell["region"]),

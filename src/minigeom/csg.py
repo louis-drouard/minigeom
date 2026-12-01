@@ -10,7 +10,7 @@ from typing import Iterable
 import numpy as np
 
 from .geometry import (
-    Box, Cone, Cylinder, Ellipsoid, Plane, Quadric, Sphere, Torus,
+    Box, Cone, Cylinder, Ellipsoid, HexagonalPrism, Plane, Quadric, Sphere, Torus,
     VolumeInstance,
 )
 
@@ -438,6 +438,27 @@ class CSGCompiler:
             # cap and above the lower cap.
             side_terms.extend((Halfspace(upper, -1), Halfspace(lower, 1)))
             return Intersection(tuple(side_terms)), surfaces
+
+        if isinstance(shape, HexagonalPrism):
+            # Exact finite hexagonal prism: six side planes and two axial caps.
+            # The apothem is circumradius*cos(30 degrees). Local outward normals
+            # are at 0, 60, ... degrees; vertices are at 30, 90, ... degrees.
+            apothem = shape.circumradius * math.cos(math.pi/6.0)
+            terms = []
+            for side, angle in enumerate(np.arange(30.0, 390.0, 60.0)):
+                local_normal = np.array([math.cos(math.radians(angle)),
+                                     math.sin(math.radians(angle)), 0.0])
+                normal = self._unit(rotation @ local_normal)
+                point = translation + normal * apothem
+                plane = self.registry.plane(normal, point, f"{name}_side{side}")
+                surfaces.append(plane)
+                terms.append(Halfspace(plane, -1))
+            axis = self._unit(rotation @ np.array([0., 0., 1.]))
+            upper = self.registry.plane(axis, translation + axis*shape.height/2, f"{name}_cap_plus")
+            lower = self.registry.plane(axis, translation - axis*shape.height/2, f"{name}_cap_minus")
+            surfaces.extend((upper, lower))
+            terms.extend((Halfspace(upper, -1), Halfspace(lower, 1)))
+            return Intersection(tuple(terms)), surfaces
 
         if isinstance(shape, Box):
             # A box is not exported as a mesh or as a six-face polyhedron
